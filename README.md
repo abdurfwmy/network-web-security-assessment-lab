@@ -1,243 +1,130 @@
 # Network & Web Application Security Assessment Lab
 
-A hands-on cybersecurity project involving the assessment of an intentionally vulnerable virtual laboratory environment.
+A hands-on security assessment of an isolated, intentionally vulnerable virtual lab: network reconnaissance, service enumeration, vulnerability research, controlled exploitation, web application testing, evidence collection and remediation. Each finding also includes **how a SOC analyst would detect it**.
 
-The project demonstrates a practical security assessment workflow covering **network reconnaissance, service enumeration, vulnerability identification, controlled exploitation, web application security testing, evidence collection, and remediation**.
+> **Lab:** Kali Linux → Metasploitable 2 / DVWA on VMware Workstation, isolated network
+> **Purpose:** Education and defensive security practice. No third-party systems were targeted.
 
-> **Lab environment:** Kali Linux → Metasploitable 2 / DVWA
-> **Purpose:** Educational and defensive cybersecurity testing
+| Finding | Severity | Result |
+| --- | --- | --- |
+| vsftpd 2.3.4 backdoor | Critical | Root shell on the target (`uid=0(root)`) |
+| SQL injection (DVWA) | High | Every user record returned from one input field |
+| Reflected XSS (DVWA) | Medium | Attacker-supplied JavaScript executed in the browser |
 
----
-
-## 🧪 Lab Environment
-
-| Component               | Details              |
-| ----------------------- | -------------------- |
-| Security Testing System | Kali Linux           |
-| Target System           | Metasploitable 2     |
-| Web Application         | DVWA                 |
-| Virtualization          | VMware Workstation   |
-| Network                 | Isolated Virtual Lab |
+Full write-up: [security-assessment.md](security-assessment.md)
 
 ---
 
-## 🛠️ Tools Used
+## Lab environment
 
-* **Nmap** — Network reconnaissance and service enumeration
-* **Metasploit Framework** — Controlled vulnerability exploitation
-* **SearchSploit** — Vulnerability research
-* **cURL** — HTTP testing
-* **Firefox Developer Tools** — HTTP request analysis
-* **DVWA** — Web application security testing
-* **Metasploitable 2** — Intentionally vulnerable target
-* **VMware Workstation** — Virtual lab environment
+| Component | Details |
+| --- | --- |
+| Attacker | Kali Linux |
+| Target | Metasploitable 2 (`192.168.204.129`) |
+| Web application | DVWA, security level **Low** |
+| Virtualisation | VMware Workstation |
+| Network | Isolated virtual lab |
 
----
+**Tools:** Nmap · Metasploit Framework · SearchSploit · cURL · Firefox Developer Tools
 
-## 🔎 Assessment Methodology
-
-The assessment followed a simplified security testing workflow:
+## Methodology
 
 ```text
-Lab Setup
-   ↓
-Network Discovery
-   ↓
-Port & Service Enumeration
-   ↓
-Vulnerability Identification
-   ↓
-Controlled Exploitation
-   ↓
-Web Application Testing
-   ↓
-Evidence Collection
-   ↓
-Impact Analysis
-   ↓
-Remediation
+Lab setup → Network discovery → Port & service enumeration → Vulnerability research
+→ Controlled exploitation → Web application testing → Evidence → Impact → Remediation → Detection
 ```
 
 ---
 
-# 1. Network Security Assessment
+## 1. Network assessment
 
-## Network Discovery
+### Service enumeration
 
-The Metasploitable 2 target was identified at:
+Nmap service and version detection (`nmap -sV`) found these exposed services on the target:
 
-`192.168.204.129`
+FTP (vsftpd 2.3.4) · SSH (OpenSSH) · Telnet · HTTP (Apache) · SMB (Samba) · MySQL · PostgreSQL · VNC · Apache Tomcat
 
-Connectivity was verified before beginning the security assessment.
+### vsftpd 2.3.4 backdoor
 
-## Service Enumeration
+SearchSploit matched the FTP version to the known vsftpd 2.3.4 backdoor. A controlled Metasploit test against the lab target opened a command shell, and `whoami` / `id` confirmed root access.
 
-Nmap service/version detection identified multiple exposed services, including:
+![Root shell on Metasploitable 2 after the vsftpd 2.3.4 backdoor](evidence/06-vsftpd-root-shell.png)
 
-* FTP — vsftpd 2.3.4
-* SSH — OpenSSH
-* Telnet
-* HTTP — Apache
-* SMB — Samba
-* MySQL
-* PostgreSQL
-* VNC
-* Apache Tomcat
+**Impact:** one outdated, internet-facing service gave unauthenticated root command execution.
 
-The service enumeration output is included in the project evidence.
+**Remediation:** upgrade or remove vsftpd 2.3.4; disable services that aren't needed; restrict admin services with firewall rules; apply least privilege; scan for vulnerabilities regularly.
+
+**How a defender would detect it**
+- An FTP login whose username ends in `:)` (the backdoor trigger) in FTP or IDS logs
+- A new inbound connection to **TCP 6200**, the port the backdoor opens, from a host that just used FTP
+- A shell process (`sh`) started by the FTP service, or root commands like `whoami` and `id` right after an FTP session
 
 ---
 
-## vsftpd 2.3.4 Vulnerability
+## 2. Web application assessment (DVWA)
 
-The FTP service was identified as running **vsftpd 2.3.4**.
+### SQL injection
 
-SearchSploit was used to research the service version, followed by a controlled Metasploit test against the intentionally vulnerable Metasploitable 2 system.
+A normal ID returns one record. The payload `1' OR '1'='1' #` makes the WHERE clause always true, so the query returns every user in the table.
 
-The test successfully established a command shell.
+| Normal input | Injected input |
+| --- | --- |
+| ![Normal query returns one user](evidence/01-sqli-normal-query.png) | ![Injected query returns all users](evidence/02-sqli-returns-all-users.png) |
 
-Privilege verification returned:
+The payload is visible in the request URL and in Firefox Developer Tools:
+
+| Payload in the URL | Captured request |
+| --- | --- |
+| ![SQL injection payload in the URL](evidence/04-sqli-bypass.png) | ![HTTP request captured in Firefox Developer Tools](evidence/03-sqli-captured-request.png) |
+
+**Impact:** an attacker can read or change data the application never meant to expose, limited only by the database account's privileges.
+
+**Remediation:** parameterised queries / prepared statements; no SQL built from user input; input validation; least-privilege database accounts; generic error messages; regular application testing.
+
+**How a defender would detect it**
+- Web server or WAF logs with SQL syntax in parameters: `' OR '1'='1`, `UNION SELECT`, `--`, `#`, URL-encoded quotes (`%27`)
+- One client sending many requests to the same parameter with changing payloads (scanner behaviour)
+- Unusually large responses from an endpoint that normally returns one record
+
+### Reflected cross-site scripting (XSS)
+
+The payload `<script>alert('XSS')</script>` in the name field was reflected into the page unencoded, and the browser executed it and showed a JavaScript alert. The screenshot shows the payload in the URL and the field after the alert was dismissed.
+
+![XSS payload reflected in DVWA](evidence/05-reflected-xss.png)
+
+**Impact:** a crafted link can run an attacker's script in the victim's browser session, for example to steal session cookies.
+
+**Remediation:** context-aware output encoding; input validation; never insert untrusted input into HTML or JavaScript; a Content Security Policy.
+
+**How a defender would detect it**
+- `<script>`, `onerror=`, `javascript:` or their URL-encoded forms (`%3Cscript%3E`) in request logs
+- WAF XSS rule hits, and links with long encoded query strings arriving by email or chat
+
+---
+
+## Project structure
 
 ```text
-root
+.
+├── README.md                  # Summary, evidence and detection notes
+├── security-assessment.md     # Full assessment write-up
+└── evidence/
+    ├── 01-sqli-normal-query.png
+    ├── 02-sqli-returns-all-users.png
+    ├── 03-sqli-captured-request.png
+    ├── 04-sqli-bypass.png
+    ├── 05-reflected-xss.png
+    └── 06-vsftpd-root-shell.png
 ```
 
-The `id` command confirmed:
+## What I learned
 
-```text
-uid=0(root) gid=0(root)
-```
+Network reconnaissance and Nmap enumeration · vulnerability research with SearchSploit · Metasploit Framework · Linux command-line investigation · SQL injection and reflected XSS · HTTP request analysis · evidence collection · impact analysis and remediation · thinking about each attack from the defender's side
 
-### Impact
+## Disclaimer
 
-Successful exploitation demonstrated how a vulnerable exposed service could result in unauthorized command execution with root-level privileges.
-
-### Remediation
-
-* Upgrade vulnerable software to a supported version.
-* Disable unnecessary services.
-* Restrict administrative services using firewall rules.
-* Apply least-privilege principles.
-* Monitor exposed services.
-* Perform regular vulnerability assessments.
+All testing took place in an isolated virtual lab against intentionally vulnerable systems, for education and defensive security practice. No third-party systems were targeted.
 
 ---
 
-# 2. Web Application Security Assessment
-
-## DVWA
-
-**Damn Vulnerable Web Application (DVWA)** was used as the intentionally vulnerable web application.
-
-DVWA was configured to **Low** security level for controlled testing.
-
----
-
-## SQL Injection
-
-The DVWA SQL Injection functionality was tested using controlled input.
-
-Normal input returned an individual database record.
-
-A crafted SQL injection payload caused multiple database records to be returned.
-
-Firefox Developer Tools were also used to inspect the HTTP request containing the supplied input.
-
-### Impact
-
-SQL injection can allow manipulation of database queries and may result in unauthorized access to database information depending on the application's implementation and database privileges.
-
-### Remediation
-
-* Use parameterized queries and prepared statements.
-* Avoid constructing SQL queries directly from user input.
-* Validate user input appropriately.
-* Apply least-privilege database permissions.
-* Implement secure error handling.
-* Perform regular application security testing.
-
----
-
-## Reflected Cross-Site Scripting (XSS)
-
-The DVWA Reflected XSS functionality was tested using controlled JavaScript input.
-
-The supplied JavaScript executed in the browser and generated a JavaScript alert, demonstrating reflected XSS behavior.
-
-### Impact
-
-Reflected XSS can allow attacker-controlled JavaScript to execute within a victim's browser context when the victim interacts with a maliciously crafted request or link.
-
-### Remediation
-
-* Apply context-aware output encoding.
-* Validate and appropriately handle user input.
-* Avoid inserting untrusted input directly into HTML or JavaScript contexts.
-* Consider an appropriate Content Security Policy.
-* Follow secure application development practices.
-
----
-
-# 3. Evidence
-
-Evidence collected during the assessment includes:
-
-* Network service enumeration
-* Normal SQL injection behavior
-* Successful SQL injection
-* Captured SQL injection request
-* Reflected XSS execution
-* Successful vsftpd exploitation
-* Root privilege verification
-
-Screenshots and supporting evidence are available in the project repository.
-
----
-
-# 4. Key Learning Outcomes
-
-This project provided practical experience with:
-
-* Network reconnaissance
-* Nmap service enumeration
-* Vulnerability research
-* Metasploit Framework
-* Linux command-line investigation
-* Web application security testing
-* SQL injection
-* Reflected XSS
-* HTTP request analysis
-* Evidence collection
-* Vulnerability impact analysis
-* Security remediation
-
----
-
-# 5. Project Structure
-
-```text
-network-web-security-assessment-lab/
-│
-├── README.md
-├── security-assessment.md
-│
-└── cyber-lab SS/
-    └── Screenshots and assessment evidence
-```
-
----
-
-# ⚠️ Disclaimer
-
-This project was conducted exclusively within an isolated virtual laboratory using intentionally vulnerable systems for educational and defensive cybersecurity purposes.
-
-No third-party systems were targeted.
-
----
-
-## Author
-
-**Abdurrahman Fawmy**
-
-Cyber Security & Digital Forensics
-Network Security • Cloud Security • Digital Forensics
+**Abdurrahman Fawmy** · BSc (Hons) Cyber Security & Digital Forensics · [LinkedIn](https://www.linkedin.com/in/abdurfwmy) · [GitHub](https://github.com/abdurfwmy)
